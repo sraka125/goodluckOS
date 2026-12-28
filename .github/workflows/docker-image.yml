@@ -1,15 +1,18 @@
+
 name: Build goodluckOS Complete Image
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: ["main", "master"]
   pull_request:
-    branches: [ "main", "master" ]
+    branches: ["main", "master"]
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    # Увеличиваем таймаут, так как сборка прошивки целиком может занять много времени
     timeout-minutes: 60
 
     steps:
@@ -23,20 +26,25 @@ jobs:
         working-directory: ./kernel
         run: |
           docker build -t goodluck-builder .
-          docker run --rm -v $(pwd):/workspace goodluck-builder
+
+          mkdir -p out
+
+          docker create --name goodluck-artifacts goodluck-builder
+          docker cp goodluck-artifacts:/artifacts/. ./out/
+          docker rm goodluck-artifacts
 
       - name: Step 2. Build final OS image
         working-directory: ./image
         run: |
-          # Если для сборки image/ требуется запуск скрипта (возможно, тоже через docker или напрямую в окружении runner'а)
           chmod +x build.sh
           ./build.sh
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: goodluckos-final-image
+          name: goodluckos-complete-build
           path: |
-            kernel/out/android_boot.img
-            image/out/*.img
-            image/out/*.zip
+            kernel/out/
+            image/out/
+          if-no-files-found: error
+          retention-days: 90
