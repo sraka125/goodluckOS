@@ -25,18 +25,33 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # Build kernel Docker image
+      # Build kernel
       - name: Step 1. Build kernel
         working-directory: ./kernel
         run: |
           docker build -t goodluck-builder .
 
-      # Build final OS image
+      # Build final OS
       - name: Step 2. Build final OS image
         working-directory: ./image
         run: |
           chmod +x build.sh
           ./build.sh
+
+      # Diagnose generated files BEFORE uploading
+      - name: Find generated files
+        run: |
+          echo "===== REPOSITORY FILES ====="
+          find kernel image -type f \
+            \( -name "*.img" -o -name "*.dtb" -o -name "*.zip" -o -name "*.iso" -o -name "*.txt" \)
+
+          echo "===== DOCKER IMAGE FILES ====="
+          CID=$(docker create goodluck-builder)
+
+          docker export "$CID" | tar -tf - | \
+            grep -E '\.(img|dtb|zip|iso)$|kernel_config\.txt$' || true
+
+          docker rm "$CID"
 
       # Upload generated files
       - name: Upload firmware artifacts
@@ -44,8 +59,8 @@ jobs:
         with:
           name: goodluckos-final-image
           path: |
-            kernel/out/android_boot.img
-            image/out/*.img
-            image/out/*.zip
+            kernel/out/
+            image/out/
           if-no-files-found: warn
           retention-days: 90
+          compression-level: 6
