@@ -4,10 +4,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <map>
 #include <memory>
 #include <string>
@@ -18,7 +20,9 @@ namespace fs = std::filesystem;
 static const char* kFontFile      = "/usr/share/fonts/Inter_24pt-Medium.ttf";
 static const char* kAppsFiles[]   = {"/usr/share/puppy/apps.puppy", "/home/player/apps.puppy"};
 static const char* kPuppyFiles[]   = {"/home/player/.local/share/applications"};
-static const char* kLaunchFile    = "/dev/shm/launch";
+static const char* kAppsDir        = "/home/player/apps";   // installed apps: a folder each, with an app.puppy
+static const char* kAppsCategory   = "Apps";
+//static const char* kLaunchFile    = "/dev/shm/launch";
 static const char* kStateFile     = "/dev/shm/launcher_state";
 static const char* kAutoStartFile = "/home/player/autolaunch";
 
@@ -40,6 +44,11 @@ constexpr int kTextMargin           = 16;
 constexpr int kBorder               = 3;
 
 constexpr Uint32 kIdleCheckMs       = 60000;
+constexpr Uint32 kRepeatDelayMs     = 350;  // holding a direction repeats it after this...
+constexpr Uint32 kRepeatRateMs      = 60;   // ...and then this often
+constexpr Uint32 kInputPollMs       = 10;   // see waitEvent()
+constexpr int kStickPress           = 16000; // left stick counts as a direction past about half travel...
+constexpr int kStickRelease         = 8000;  // ...and lets go below about a quarter (axes span +-32767)
 constexpr size_t kMaxCachedIcons    = 64;
 
 constexpr SDL_Color kWhite  {255, 255, 255, 255};
@@ -216,6 +225,7 @@ struct Entry {
     std::string category;
     std::string name;
     std::string description;
+    bool terminal;
     std::string command;
     std::string iconPath;
 
@@ -345,6 +355,7 @@ static void parseAppsFile(const std::string& path, std::vector<Record>& records)
             rec.entry.category    = get("CATEGORY").empty() ? "Applications" : get("CATEGORY");
             rec.entry.name        = get("NAME");
             rec.entry.description = get("DESCRIPTION");
+            rec.entry.terminal    = !get("TERMINAL").empty();
             rec.entry.command     = get("COMMAND");
             rec.entry.iconPath    = get("ICON");
             if (!rec.entry.name.empty() && !rec.entry.command.empty()) upsert(records, rec);
@@ -436,6 +447,7 @@ static std::vector<Entry> expandArchive(const Archive& a) {
             e.name        = p.stem().string();
             e.description = a.description;
             e.command     = buildArchiveCommand(a.command, p.string());
+            e.terminal    = false;
             e.iconPath    = findArchiveIcon(a, e.name);
             out.push_back(std::move(e));
         }
@@ -473,6 +485,28 @@ static std::vector<Category> loadCatalog() {
         }
     }
 
+    // Installed apps (App Installer): every folder in HOME/apps with an app.puppy. Each runs in
+    // its own folder, and all of them go in the Apps row, by name.
+    std::vector<Record> apps;
+    std::error_code ec;
+    for (fs::directory_iterator it(kAppsDir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string folder = it->path().filename().string();
+        std::error_code ec2;
+        if (folder.empty() || folder[0] == '.' || !it->is_directory(ec2)) continue;
+        std::vector<Record> found;
+        parseAppsFile((it->path() / "app.puppy").string(), found);
+        for (auto& rec : found) {
+            if (rec.isArchive) continue;
+            rec.entry.category = kAppsCategory;
+            rec.entry.command  = "cd " + shellQuote(it->path().string()) + " && " + rec.entry.command;
+            if (!rec.entry.iconPath.empty() && rec.entry.iconPath[0] != '/')
+                rec.entry.iconPath = (it->path() / rec.entry.iconPath).string();
+            apps.push_back(rec);
+        }
+    }
+    std::sort(apps.begin(), apps.end(), [](const Record& l, const Record& r) { return lower(l.entry.name) < lower(r.entry.name); });
+    for (const auto& rec : apps) upsert(records, rec);
+
     std::vector<Category> cats;
     for (const auto& rec : records) {
         if (rec.isArchive) {
@@ -481,6 +515,13 @@ static std::vector<Category> loadCatalog() {
             addToCategory(cats, rec.entry);
         }
     }
+
+    // The Apps row goes right below System, above Terminal; with no apps there is no row
+    auto isApps = [](const Category& c) { return c.name == kAppsCategory; };
+    auto appsRow = std::find_if(cats.begin(), cats.end(), isApps);
+    auto systemRow = std::find_if(cats.begin(), cats.end(), [](const Category& c) { return c.name == "System"; });
+    if (appsRow != cats.end() && systemRow != cats.end() && appsRow > systemRow + 1)
+        std::rotate(systemRow + 1, appsRow, appsRow + 1);
     return cats;
 }
 
@@ -519,10 +560,19 @@ static void toggleAutoStart(Model& m) {
 }
 
 static void launch(const Model& m, const Entry& e) {
-    { std::ofstream out(kLaunchFile); if (out) out << e.command << "\n"; }
+    // Save cursor position to file
     std::ofstream state(kStateFile);
     if (state) state << e.category << "\n" << e.name << "\n";
-    (void)m;
+
+    std::ostringstream commandStream;
+    commandStream << "doas appctl launch-application " << shellQuote(e.command);
+    if (e.terminal) {
+        commandStream << " 1";
+    }
+    commandStream << "\n";
+
+    int exitCode = std::system(commandStream.str().c_str());
+    (void)exitCode;
 }
 
 static void restoreCursor(Model& m) {
@@ -531,6 +581,19 @@ static void restoreCursor(Model& m) {
     if (!in || !std::getline(in, category) || !std::getline(in, name)) return;
     int r, c;
     if (m.find(category, name, r, c)) { m.row = r; m.categories[r].col = c; }
+}
+
+// SDL_WaitEventTimeout() can't sleep until input arrives on KMSDRM (no WaitEventTimeout in the
+// backend), so it polls every 1 ms. Polling every kInputPollMs keeps navigation instant and wakes
+// the CPU 10x less while the launcher sits idle.
+static bool waitEvent(SDL_Event* ev, int timeoutMs) {
+    const Uint32 end = SDL_GetTicks() + timeoutMs;
+    for (;;) {
+        if (SDL_PollEvent(ev)) return true;
+        const Sint32 left = (Sint32)(end - SDL_GetTicks());
+        if (left <= 0) return false;
+        SDL_Delay(std::min<Uint32>(left, kInputPollMs));
+    }
 }
 
 static int readBattery() {
@@ -676,6 +739,10 @@ static Action actionFromKey(SDL_Keycode k) {
     }
 }
 
+static bool isDirection(Action a) {
+    return a == Action::Up || a == Action::Down || a == Action::Left || a == Action::Right;
+}
+
 static Action actionFromButton(Uint8 b) {
     switch (b) {
         case SDL_CONTROLLER_BUTTON_DPAD_UP:    return Action::Up;
@@ -686,6 +753,25 @@ static Action actionFromButton(Uint8 b) {
         case SDL_CONTROLLER_BUTTON_Y:          return Action::ToggleAutoStart;
         default:                               return Action::None;
     }
+}
+
+// Maps the left stick onto the same Up/Down/Left/Right actions as the d-pad. `current` is the
+// direction the stick is already holding (or None). A held direction is kept until the stick falls
+// back towards centre, and only changes on a deliberate push, so a stick that wobbles sideways while
+// springing back doesn't produce a stray move.
+static Action actionFromStick(int x, int y, Action current) {
+    int ax = std::abs(x), ay = std::abs(y);
+    Action dir = ax >= ay ? (x < 0 ? Action::Left : Action::Right)
+                          : (y < 0 ? Action::Up   : Action::Down);
+    int pushed = std::max(ax, ay);
+    if (isDirection(current)) {
+        if (dir != current && pushed >= kStickPress) return dir;
+        int along = current == Action::Left  ? -x
+                  : current == Action::Right ?  x
+                  : current == Action::Up    ? -y : y;
+        return along >= kStickRelease ? current : Action::None;
+    }
+    return pushed >= kStickPress ? dir : Action::None;
 }
 
 int main() {
@@ -714,6 +800,10 @@ int main() {
     bool dirty = true;
     int shownBattery = -2;
     Uint32 lastActivity = SDL_GetTicks();
+    Action held = Action::None;
+    Uint32 nextRepeat = 0;
+    int stickX = 0, stickY = 0;
+    Action stickDir = Action::None;
 
     while (running) {
         if (dirty) {
@@ -722,14 +812,23 @@ int main() {
             dirty = false;
         }
 
-        Uint32 elapsed = SDL_GetTicks() - lastActivity;
+        Uint32 now = SDL_GetTicks();
+        Uint32 elapsed = now - lastActivity;
         int timeout = elapsed >= kIdleCheckMs ? 0 : (int)(kIdleCheckMs - elapsed);
+        if (held != Action::None)
+            timeout = std::min(timeout, (int)std::max<Sint32>(0, (Sint32)(nextRepeat - now)));
 
         SDL_Event ev;
-        if (!SDL_WaitEventTimeout(&ev, timeout)) {
-            lastActivity = SDL_GetTicks();
-            if (readBattery() != shownBattery) dirty = true;
-            continue;
+        if (!waitEvent(&ev, timeout)) {
+            now = SDL_GetTicks();
+            if (held != Action::None && (Sint32)(now - nextRepeat) >= 0) {
+                ev.type = SDL_USEREVENT;
+                nextRepeat = now + kRepeatRateMs;
+            } else {
+                lastActivity = now;
+                if (readBattery() != shownBattery) dirty = true;
+                continue;
+            }
         }
 
         do {
@@ -741,12 +840,38 @@ int main() {
                 case SDL_WINDOWEVENT:
                     if (ev.window.event == SDL_WINDOWEVENT_EXPOSED) dirty = true;
                     break;
+                case SDL_USEREVENT:
+                    action = held;
+                    break;
                 case SDL_KEYDOWN:
-                    action = actionFromKey(ev.key.keysym.sym);
+                    if (!ev.key.repeat) action = actionFromKey(ev.key.keysym.sym);
                     break;
                 case SDL_CONTROLLERBUTTONDOWN:
                     action = actionFromButton(ev.cbutton.button);
                     break;
+                case SDL_CONTROLLERAXISMOTION: {
+                    if (ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTX)      stickX = ev.caxis.value;
+                    else if (ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) stickY = ev.caxis.value;
+                    else break;
+                    Action dir = actionFromStick(stickX, stickY, stickDir);
+                    if (dir != stickDir) {
+                        if (held == stickDir) held = Action::None; // the stick was driving the repeat
+                        stickDir = dir;
+                        action = dir;  // None on release; a direction acts like a d-pad press
+                    }
+                    break;
+                }
+                case SDL_KEYUP:
+                    if (actionFromKey(ev.key.keysym.sym) == held) held = Action::None;
+                    break;
+                case SDL_CONTROLLERBUTTONUP:
+                    if (actionFromButton(ev.cbutton.button) == held) held = Action::None;
+                    break;
+            }
+
+            if (ev.type != SDL_USEREVENT && isDirection(action)) {
+                held = action;
+                nextRepeat = SDL_GetTicks() + kRepeatDelayMs;
             }
 
             switch (action) {
@@ -756,9 +881,10 @@ int main() {
                 case Action::Right: model.move(1, 0);  break;
                 case Action::ToggleAutoStart: toggleAutoStart(model); break;
                 case Action::Launch:
+                    held = Action::None;
                     if (const Entry* e = model.selected()) {
                         launch(model, *e);
-                        running = false;
+                        //running = false;
                     }
                     break;
                 case Action::None: break;

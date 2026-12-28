@@ -11,7 +11,7 @@ ENV ARCH=arm
 ENV CROSS_COMPILE=arm-linux-gnueabihf-
 
 WORKDIR /src
-RUN git clone --depth=1 -b linux-7.2.y https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
+RUN git clone --depth=1 -b v7.2.9 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
 
 WORKDIR /src/linux
 
@@ -77,6 +77,9 @@ RUN ./scripts/config --enable CONFIG_ARM_APPENDED_DTB && \
     ./scripts/config --enable CONFIG_USB_CONFIGFS && \
     ./scripts/config --enable CONFIG_USB_CONFIGFS_SERIAL && \
     ./scripts/config --enable CONFIG_USB_CONFIGFS_ACM && \
+    ./scripts/config --enable CONFIG_USB_CONFIGFS_F_FS && \
+    ./scripts/config --enable CONFIG_USB_CONFIGFS_NCM && \
+    ./scripts/config --enable CONFIG_POSIX_MQUEUE && \
     ./scripts/config --enable CONFIG_INPUT_KEYBOARD && \
     ./scripts/config --enable CONFIG_KEYBOARD_GPIO && \
     ./scripts/config --enable CONFIG_KEYBOARD_GPIO_POLLED && \
@@ -99,6 +102,7 @@ RUN ./scripts/config --enable CONFIG_ARM_APPENDED_DTB && \
     ./scripts/config --enable CONFIG_SND_SOC && \
     ./scripts/config --enable CONFIG_SND_SIMPLE_CARD && \
     ./scripts/config --enable CONFIG_SND_SOC_SIMPLE_AMPLIFIER && \
+    ./scripts/config --enable CONFIG_SND_SUN4I_CODEC && \
     ./scripts/config --enable CONFIG_SND_SUN8I_CODEC_ANALOG && \
     ./scripts/config --enable CONFIG_KEYBOARD_SUN4I_LRADC && \
     ./scripts/config --enable CONFIG_REGULATOR_FIXED_VOLTAGE && \
@@ -118,10 +122,22 @@ RUN ./scripts/config --enable CONFIG_ARM_APPENDED_DTB && \
     ./scripts/config --enable CONFIG_SQUASHFS_XZ && \
     ./scripts/config --enable CONFIG_SQUASHFS_ZSTD && \
     ./scripts/config --enable CONFIG_OVERLAY_FS && \
+    ./scripts/config --enable CONFIG_INPUT_MISC && \
+    ./scripts/config --enable CONFIG_INPUT_UINPUT && \
+    ./scripts/config --enable CONFIG_CGROUPS && \
+    ./scripts/config --enable CONFIG_EXFAT_FS && \
+    ./scripts/config --enable CONFIG_VFAT_FS && \
+    ./scripts/config --enable CONFIG_NLS && \
+    ./scripts/config --enable CONFIG_NLS_UTF8 && \
+    ./scripts/config --set-str CONFIG_EXFAT_DEFAULT_IOCHARSET "utf8" && \
     make olddefconfig
 
 # Build the vanilla kernel - Docker will cache this long step permanently
 RUN make -j$(nproc) zImage dtbs
+
+# Fixes to upstream drivers
+COPY patches/ /src/patches/
+RUN git apply /src/patches/*.patch
 
 # Panel driver
 COPY drivers/jd9366-ga36mbv1-2.c drivers/gpu/drm/panel/jd9366-ga36mbv1-2.c
@@ -145,9 +161,10 @@ config GA36MB_GAMEPAD\n\
 \t  Say Y here to enable support for the GA36-MB Gamepad.\n\
 ' drivers/input/joystick/Kconfig
 
-COPY dts/sun8i-a33-ga36mb.dts arch/arm/boot/dts/allwinner/
-COPY dts/sun8i-a23-ga36mb.dts arch/arm/boot/dts/allwinner/
-RUN echo 'dtb-$(CONFIG_MACH_SUN8I) += sun8i-a33-ga36mb.dtb sun8i-a23-ga36mb.dtb\n' >> arch/arm/boot/dts/allwinner/Makefile
+COPY dts/ arch/arm/boot/dts/allwinner/
+# COPY dts/sun8i-a33-ga36mb.dts arch/arm/boot/dts/allwinner/
+# COPY dts/sun8i-a23-ga36mb.dts arch/arm/boot/dts/allwinner/
+RUN echo 'dtb-$(CONFIG_MACH_SUN8I) += ga36mb-a23-panel1.dtb ga36mb-a23-panel2.dtb ga36mb-a33-panel1.dtb ga36mb-a33-panel2.dtb\n' >> arch/arm/boot/dts/allwinner/Makefile
 
 RUN ./scripts/config --enable CONFIG_DRM_PANEL_JD9366 && \
     ./scripts/config --enable CONFIG_GA36MB_GAMEPAD && \
@@ -155,27 +172,51 @@ RUN ./scripts/config --enable CONFIG_DRM_PANEL_JD9366 && \
 
 RUN make -j$(nproc) zImage dtbs
 
-RUN cat arch/arm/boot/zImage arch/arm/boot/dts/allwinner/sun8i-a33-ga36mb.dtb > arch/arm/boot/zImage_with_dtb_a33
-RUN cat arch/arm/boot/zImage arch/arm/boot/dts/allwinner/sun8i-a23-ga36mb.dtb > arch/arm/boot/zImage_with_dtb_a23
+RUN cat arch/arm/boot/zImage arch/arm/boot/dts/allwinner/ga36mb-a23-panel1.dtb > arch/arm/boot/zImage_with_dtb_a23_panel1
+RUN cat arch/arm/boot/zImage arch/arm/boot/dts/allwinner/ga36mb-a23-panel2.dtb > arch/arm/boot/zImage_with_dtb_a23_panel2
+RUN cat arch/arm/boot/zImage arch/arm/boot/dts/allwinner/ga36mb-a33-panel1.dtb > arch/arm/boot/zImage_with_dtb_a33_panel1
+RUN cat arch/arm/boot/zImage arch/arm/boot/dts/allwinner/ga36mb-a33-panel2.dtb > arch/arm/boot/zImage_with_dtb_a33_panel2
 
 RUN touch empty_ramdisk
 RUN mkbootimg \
-    --kernel arch/arm/boot/zImage_with_dtb_a33 \
+    --kernel arch/arm/boot/zImage_with_dtb_a23_panel1 \
     --ramdisk empty_ramdisk \
     --base 0x40000000 \
     --board sun8i \
     --pagesize 2048 \
-    -o /src/android_boot_a33.img
+    -o /src/android_boot_a23_panel1.img
 
 RUN mkbootimg \
-    --kernel arch/arm/boot/zImage_with_dtb_a23 \
+    --kernel arch/arm/boot/zImage_with_dtb_a23_panel2 \
     --ramdisk empty_ramdisk \
     --base 0x40000000 \
     --board sun8i \
     --pagesize 2048 \
-    -o /src/android_boot_a23.img
+    -o /src/android_boot_a23_panel2.img
+
+RUN mkbootimg \
+    --kernel arch/arm/boot/zImage_with_dtb_a33_panel1 \
+    --ramdisk empty_ramdisk \
+    --base 0x40000000 \
+    --board sun8i \
+    --pagesize 2048 \
+    -o /src/android_boot_a33_panel1.img
+
+RUN mkbootimg \
+    --kernel arch/arm/boot/zImage_with_dtb_a33_panel2 \
+    --ramdisk empty_ramdisk \
+    --base 0x40000000 \
+    --board sun8i \
+    --pagesize 2048 \
+    -o /src/android_boot_a33_panel2.img
 
 FROM scratch AS artifacts
-COPY --from=kernel_builder /src/android_boot_a33.img ./android_boot_a33.img
-COPY --from=kernel_builder /src/android_boot_a23.img ./android_boot_a23.img
+COPY --from=kernel_builder /src/android_boot_a23_panel1.img ./android_boot_a23_panel1.img
+COPY --from=kernel_builder /src/android_boot_a23_panel2.img ./android_boot_a23_panel2.img
+COPY --from=kernel_builder /src/android_boot_a33_panel1.img ./android_boot_a33_panel1.img
+COPY --from=kernel_builder /src/android_boot_a33_panel2.img ./android_boot_a33_panel2.img
+COPY --from=kernel_builder /src/linux/arch/arm/boot/dts/allwinner/ga36mb-a23-panel1.dtb ./dtb/ga36mb-a23-panel1.dtb
+COPY --from=kernel_builder /src/linux/arch/arm/boot/dts/allwinner/ga36mb-a23-panel2.dtb ./dtb/ga36mb-a23-panel2.dtb
+COPY --from=kernel_builder /src/linux/arch/arm/boot/dts/allwinner/ga36mb-a33-panel1.dtb ./dtb/ga36mb-a33-panel1.dtb
+COPY --from=kernel_builder /src/linux/arch/arm/boot/dts/allwinner/ga36mb-a33-panel2.dtb ./dtb/ga36mb-a33-panel2.dtb
 COPY --from=kernel_builder /src/linux/.config ./kernel_config.txt
