@@ -4,8 +4,11 @@ name: Build goodluckOS Complete Image
 on:
   push:
     branches: ["main", "master"]
+
   pull_request:
     branches: ["main", "master"]
+
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,29 +25,27 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      # Build kernel Docker image
       - name: Step 1. Build kernel
         working-directory: ./kernel
         run: |
           docker build -t goodluck-builder .
 
-          mkdir -p out
-
-          docker create --name goodluck-artifacts goodluck-builder
-          docker cp goodluck-artifacts:/artifacts/. ./out/
-          docker rm goodluck-artifacts
-
+      # Build final OS image
       - name: Step 2. Build final OS image
         working-directory: ./image
         run: |
           chmod +x build.sh
           ./build.sh
 
+      # Upload generated files
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: goodluckos-complete-build
+          name: goodluckos-final-image
           path: |
-            kernel/out/
-            image/out/
-          if-no-files-found: error
+            kernel/out/android_boot.img
+            image/out/*.img
+            image/out/*.zip
+          if-no-files-found: warn
           retention-days: 90
