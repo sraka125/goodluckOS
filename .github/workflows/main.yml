@@ -21,17 +21,17 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Установка официального Docker Compose (обход podman-compose)
+      - name: Установка официального Docker Compose v2 через apt
         run: |
-          sudo mkdir -p /usr/local/lib/docker/cli-plugins
-          sudo curl -SL https://github.com -o /usr/local/lib/docker/cli-plugins/docker-compose
-          sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+          sudo apt-get update
+          sudo apt-get install -y docker-compose-v2
 
       - name: Сборка rootfs через docker compose
         working-directory: ./rootfs
         env:
           DOCKER_HOST: unix:///var/run/docker.sock
         run: |
+          docker compose version
           docker compose run -T --build --rm goodluck-builder \
             bash -c "/src/scripts/configure.sh && /src/scripts/build.sh"
 
