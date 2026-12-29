@@ -1,0 +1,45 @@
+name: Build goodluckOS Rootfs
+
+on:
+  workflow_dispatch: # Запуск вручную по кнопке во вкладке Actions
+  push:
+    paths:
+      - 'rootfs/**'
+
+jobs:
+  build-rootfs:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Освобождение места на диске раннера
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android
+          docker system prune -af
+
+      - name: Клонирование репозитория
+        uses: actions/checkout@v4
+
+      - name: Сборка Docker-образа для Buildroot
+        working-directory: ./rootfs
+        run: |
+          docker build -t goodluckos-buildroot .
+
+      - name: Конфигурация и сборка rootfs
+        working-directory: ./rootfs
+        run: |
+          docker run --rm \
+            -v "$(pwd):/work" \
+            -w /work \
+            goodluckos-buildroot \
+            bash -c "./scripts/configure.sh && ./scripts/build.sh"
+
+      - name: Проверка наличия архива rootfs.tar
+        run: |
+          ls -lh rootfs/out/images/rootfs.tar
+
+      - name: Загрузка готового rootfs.tar в артефакты
+        uses: actions/upload-artifact@v4
+        with:
+          name: goodluckos-rootfs
+          path: rootfs/out/images/rootfs.tar
+          retention-days: 7
