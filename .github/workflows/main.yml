@@ -21,15 +21,19 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Запуск сборки через start.sh (без интерактивного TTY)
-        working-directory: ./rootfs
+      - name: Установка официального Docker Compose (обход podman-compose)
         run: |
-          # Убираем флаг -it / -t из docker run, чтобы скрипт работал в CI без терминала
-          sed -i 's/docker run -it/docker run -i/g' start.sh
-          sed -i 's/ -it / -i /g' start.sh
-          chmod +x start.sh
-          # Передаем команду сборки на стандартный ввод контейнера
-          echo "./scripts/build.sh && exit" | ./start.sh
+          sudo mkdir -p /usr/local/lib/docker/cli-plugins
+          sudo curl -SL https://github.com -o /usr/local/lib/docker/cli-plugins/docker-compose
+          sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+
+      - name: Сборка rootfs через docker compose
+        working-directory: ./rootfs
+        env:
+          DOCKER_HOST: unix:///var/run/docker.sock
+        run: |
+          docker compose run -T --build --rm goodluck-builder \
+            bash -c "/src/scripts/configure.sh && /src/scripts/build.sh"
 
       - name: Проверка наличия архива rootfs.tar
         run: |
