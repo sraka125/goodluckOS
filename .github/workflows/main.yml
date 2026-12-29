@@ -1,7 +1,7 @@
 name: Build goodluckOS Rootfs
 
 on:
-  workflow_dispatch: # Запуск вручную по кнопке во вкладке Actions
+  workflow_dispatch:
   push:
     paths:
       - 'rootfs/**'
@@ -18,20 +18,18 @@ jobs:
 
       - name: Клонирование репозитория
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
-      - name: Сборка Docker-образа для Buildroot
+      - name: Запуск сборки через start.sh (без интерактивного TTY)
         working-directory: ./rootfs
         run: |
-          docker build -t goodluckos-buildroot .
-
-      - name: Конфигурация и сборка rootfs
-        working-directory: ./rootfs
-        run: |
-          docker run --rm \
-            -v "$(pwd):/work" \
-            -w /work \
-            goodluckos-buildroot \
-            bash -c "./scripts/configure.sh && ./scripts/build.sh"
+          # Убираем флаг -it / -t из docker run, чтобы скрипт работал в CI без терминала
+          sed -i 's/docker run -it/docker run -i/g' start.sh
+          sed -i 's/ -it / -i /g' start.sh
+          chmod +x start.sh
+          # Передаем команду сборки на стандартный ввод контейнера
+          echo "./scripts/build.sh && exit" | ./start.sh
 
       - name: Проверка наличия архива rootfs.tar
         run: |
